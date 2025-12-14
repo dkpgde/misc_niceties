@@ -1,0 +1,1 @@
+Misc niceties for daily life
