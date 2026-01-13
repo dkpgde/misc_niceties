@@ -1,5 +1,4 @@
 import sys
-
 import pyperclip
 
 def sort_inner_imports(line):

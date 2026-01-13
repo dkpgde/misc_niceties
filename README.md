@@ -1,1 +1,1 @@
-Misc niceties for daily life
+Misc niceties I use in daily life
