@@ -1,2 +1,2 @@
 @echo off
-python "...sort_imports.py"
+python "%~dp0sort_imports.py"
