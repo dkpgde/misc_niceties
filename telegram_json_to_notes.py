@@ -1,8 +1,7 @@
-#!/usr/bin/env python3
 """
 Convert Telegram JSON exports into compact, thread-aware Markdown notes.
 
-For every .json file in the target folder:
+For every Telegram export JSON found in the selected source:
 1. Keep ordinary Telegram messages and discard service events.
 2. Preserve chronological order.
 3. Nest replies below the messages they reply to.
@@ -24,7 +23,8 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_FOLDER = Path(".")
+DEFAULT_TELEGRAM_EXPORT_ROOT = Path.home() / "Downloads" / "Telegram Desktop"
+DEFAULT_OUTPUT_FOLDER = Path.home() / "Downloads" / "tg exports"
 WINDOWS_RESERVED_NAMES = {
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -279,6 +279,7 @@ def choose_output_path(folder: Path, base_name: str, claimed: set[Path]) -> Path
 def process_file(
     json_path: Path,
     *,
+    output_folder: Path,
     keep_json: bool,
     claimed_outputs: set[Path],
 ) -> tuple[bool, str]:
@@ -293,7 +294,7 @@ def process_file(
 
         raw_name = str(export.get("name") or "").strip()
         safe_name = sanitize_windows_filename(raw_name, json_path.stem)
-        markdown_path = choose_output_path(json_path.parent, safe_name, claimed_outputs)
+        markdown_path = choose_output_path(output_folder, safe_name, claimed_outputs)
         temp_path = markdown_path.with_name(markdown_path.name + ".tmp")
 
         markdown = render_markdown(export, json_path)
@@ -324,16 +325,73 @@ def process_file(
         return False, f"FAILED: {json_path.name}: {exc}"
 
 
+def newest_export_folder(export_root: Path) -> Path | None:
+    """Return the most recently modified ChatExport_* folder, if one exists."""
+    if not export_root.is_dir():
+        return None
+
+    candidates = [
+        path for path in export_root.glob("ChatExport_*")
+        if path.is_dir()
+    ]
+    if not candidates:
+        return None
+
+    return max(candidates, key=lambda path: path.stat().st_mtime)
+
+
+def resolve_source(source: Path | None) -> tuple[Path, list[Path]]:
+    """Resolve a JSON file or folder into the JSON files to process."""
+    if source is None:
+        detected = newest_export_folder(DEFAULT_TELEGRAM_EXPORT_ROOT)
+        if detected is None:
+            raise FileNotFoundError(
+                "No ChatExport_* folder found under "
+                f"{DEFAULT_TELEGRAM_EXPORT_ROOT}"
+            )
+        source = detected
+
+    source = source.expanduser()
+
+    if source.is_file():
+        if source.suffix.lower() != ".json":
+            raise ValueError(f"Source file is not JSON: {source}")
+        return source.parent, [source]
+
+    if not source.is_dir():
+        raise FileNotFoundError(f"Source does not exist: {source}")
+
+    preferred = source / "result.json"
+    if preferred.is_file():
+        return source, [preferred]
+
+    json_files = sorted(
+        (path for path in source.glob("*.json") if path.is_file()),
+        key=lambda path: path.name.lower(),
+    )
+    return source, json_files
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Convert Telegram JSON exports into thread-aware Markdown notes."
     )
     parser.add_argument(
-        "folder",
+        "source",
         nargs="?",
         type=Path,
-        default=DEFAULT_FOLDER,
-        help=f"Folder containing Telegram .json exports (default: {DEFAULT_FOLDER})",
+        help=(
+            "Telegram result.json file or ChatExport_* folder. "
+            "If omitted, use the newest ChatExport_* folder under "
+            f"{DEFAULT_TELEGRAM_EXPORT_ROOT}."
+        ),
+    )
+    parser.add_argument(
+        "-o",
+        "--output-dir",
+        type=Path,
+        default=DEFAULT_OUTPUT_FOLDER,
+        help=f"Folder for generated Markdown files (default: {DEFAULT_OUTPUT_FOLDER})",
     )
     parser.add_argument(
         "--keep-json",
@@ -342,27 +400,34 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    folder = args.folder.expanduser()
-
-    if not folder.is_dir():
-        print(f"ERROR: Folder does not exist: {folder}", file=sys.stderr)
+    try:
+        source_folder, json_files = resolve_source(args.source)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    json_files = sorted(
-        (path for path in folder.glob("*.json") if path.is_file()),
-        key=lambda path: path.name.lower(),
-    )
-
     if not json_files:
-        print(f"No .json files found in: {folder}")
+        print(f"No .json files found in: {source_folder}")
         return 0
+
+    output_folder = args.output_dir.expanduser()
+    try:
+        output_folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"ERROR: Could not create output folder {output_folder}: {exc}", file=sys.stderr)
+        return 1
 
     claimed_outputs: set[Path] = set()
     failures = 0
 
+    print(f"Source: {source_folder}")
+    print(f"Output: {output_folder}")
+    print()
+
     for json_path in json_files:
         success, message = process_file(
             json_path,
+            output_folder=output_folder,
             keep_json=args.keep_json,
             claimed_outputs=claimed_outputs,
         )
